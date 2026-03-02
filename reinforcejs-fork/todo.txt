@@ -1,0 +1,2 @@
+* Consider adding another dimension to our eyes to give the agents the ability to detect each other and thus be 
+able to avoid each other.

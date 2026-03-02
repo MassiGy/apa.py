@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+ <head>
+  <meta charset="utf-8">
+  <title>REINFORCEjs: Dual Agent WaterWorld</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+  <script src="https://code.jquery.com/jquery-2.1.3.min.js"></script>
+  <link href="external/jquery-ui.min.css" rel="stylesheet">
+  <script src="external/jquery-ui.min.js"></script>
+  <script src="http://maxcdn.bootstrapcdn.com/bootstrap/3.3.4/js/bootstrap.min.js"></script>
+  <link href="http://maxcdn.bootstrapcdn.com/bootstrap/3.3.4/css/bootstrap.min.css" rel="stylesheet">
+  <script type="text/javascript" src="lib/rl.js"></script>
+  <script src="external/jquery.flot.min.js"></script>
+  
+  <script src="waterworld.js"></script>
+
+  <style>
+    body { font-family: Arial, sans-serif; background: #f4f4f4; }
+    #wrap { width: 900px; margin: 30px auto; background: white; padding: 25px; border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }
+    h2 { text-align: center; color: #333; margin-bottom: 30px; }
+    
+    .agent-box { background: #fafafa; border: 1px solid #ddd; padding: 15px; border-radius: 6px; margin-bottom: 20px; }
+    .agent-header-red { color: #d9534f; font-weight: bold; border-bottom: 2px solid #d9534f; padding-bottom: 5px; margin-bottom: 10px; }
+    .agent-header-green { color: #5cb85c; font-weight: bold; border-bottom: 2px solid #5cb85c; padding-bottom: 5px; margin-bottom: 10px; }
+    
+    .spec-textarea { width: 100%; height: 160px; font-family: 'Consolas', monospace; font-size: 11px; border: 1px solid #ccc; border-radius: 4px; padding: 5px; }
+    
+    .control-panel { background: #e9ecef; padding: 15px; border-radius: 6px; text-align: center; border: 1px solid #ced4da; margin: 20px 0; }
+    .btn { margin: 0 5px; font-weight: 500; }
+    
+    canvas { border: 2px solid #333; background: #fff; display: block; margin: 0 auto; border-radius: 4px; }
+    .stats-container { margin-top: 15px; font-size: 14px; }
+    .stat-item { padding: 8px 15px; background: #fff; border: 1px solid #eee; margin-bottom: 5px; border-radius: 4px; }
+  </style>
+
+  <script type="text/javascript">
+    var canvas, ctx, w;
+    var current_interval_id;
+    var skipdraw = false; // Flag for fast-forward
+    
+    // Statistics & Graphing
+    var smooth_reward_history = [];
+    var smooth_reward = [];
+    var flott = 0;
+    var nflot = 1000;
+    var series;
+
+    function start() {
+      canvas = document.getElementById("canvas");
+      ctx = canvas.getContext("2d");
+      
+      w = new World();
+      w.agents = [];
+      smooth_reward_history = [];
+
+      // --- Initialize AGENT 1 (Red Chaser) ---
+      eval($("#agentspec1").val()); 
+      var a1 = new Agent('chase_red');
+      a1.brain = new RL.DQNAgent(a1, spec); 
+      w.agents.push(a1);
+      smooth_reward_history.push([]);
+
+      // --- Initialize AGENT 2 (Green Chaser) ---
+      eval($("#agentspec2").val());
+      var a2 = new Agent('chase_green');
+      a2.brain = new RL.DQNAgent(a2, spec);
+      w.agents.push(a2);
+      smooth_reward_history.push([]);
+
+      setupSliders();
+      gonormal(); // Start at normal speed
+    }
+
+    // --- MAIN LOOP (Throttled for Performance) ---
+    function tick() {
+      // 1. Physics & Learning Steps
+      if(skipdraw) {
+        // FAST MODE: Run 50 ticks per frame
+        for(var k=0; k<50; k++) {
+          w.tick();
+         
+        }
+      } else {
+        // NORMAL MODE: Run 1 tick per frame
+        w.tick();
+      }
+
+      // 2. Visual Updates (Throttled)
+      if(!skipdraw) {
+        draw();        // Draw every frame in normal mode
+        updateStats(); // Update text every frame in normal mode
+      }
+    }
+
+
+    // --- DRAWING ---
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      
+      // Draw Walls
+      ctx.strokeStyle = "rgb(0,0,0)";
+      ctx.beginPath();
+      for(var i=0; i<w.walls.length; i++) {
+        var q = w.walls[i];
+        ctx.moveTo(q.p1.x, q.p1.y);
+        ctx.lineTo(q.p2.x, q.p2.y);
+      }
+      ctx.stroke();
+
+      // Draw Agents
+      for(var i=0; i<w.agents.length; i++) {
+        var a = w.agents[i];
+        
+        // Body Color based on preference
+        if(a.typePreference === 'chase_red') ctx.fillStyle = "rgba(255, 100, 100, 0.8)";
+        else ctx.fillStyle = "rgba(100, 255, 100, 0.8)";
+        
+        ctx.strokeStyle = "#333";
+        ctx.beginPath();
+        ctx.arc(a.op.x, a.op.y, a.rad, 0, Math.PI*2, true);
+        ctx.fill();
+        ctx.stroke();
+        
+        // Eyes (Sensor Visualization)
+        for(var ei=0; ei<a.eyes.length; ei++) {
+          var e = a.eyes[ei];
+          var sr = e.sensed_proximity;
+          
+          if(e.sensed_type === -1 || e.sensed_type === 0) ctx.strokeStyle = "rgba(200,200,200,0.3)"; // Nothing/Wall
+          if(e.sensed_type === 1) ctx.strokeStyle = "rgb(255,50,50)"; // Seeing Red
+          if(e.sensed_type === 2) ctx.strokeStyle = "rgb(50,255,50)"; // Seeing Green
+          
+          ctx.beginPath();
+          ctx.moveTo(a.op.x, a.op.y);
+          ctx.lineTo(a.op.x + sr * Math.sin(a.oangle + e.angle),
+                     a.op.y + sr * Math.cos(a.oangle + e.angle));
+          ctx.stroke();
+        }
+      }
+      
+      // Draw Items
+      for(var i=0; i<w.items.length; i++) {
+        var it = w.items[i];
+        if(it.type === 1) ctx.fillStyle = "rgb(255, 150, 150)"; // Red
+        if(it.type === 2) ctx.fillStyle = "rgb(150, 255, 150)"; // Green
+        ctx.beginPath();
+        ctx.arc(it.p.x, it.p.y, it.rad, 0, Math.PI*2, true);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    // --- UI UPDATES ---
+    function updateStats() {
+      var statsHtml = "";
+      for(var i=0; i<w.agents.length; i++) {
+        var a = w.agents[i];
+        var targetText = (a.typePreference === "chase_green") ? "Green (Target)" : "Red (Target)";
+        var avoidText = (a.typePreference === "chase_green") ? "Red (Avoid)" : "Green (Avoid)";
+        var color = (a.typePreference === "chase_green") ? "#5cb85c" : "#d9534f";
+
+        statsHtml += "<div class='stat-item' style='border-left: 5px solid " + color + "'>" +
+                     "<strong>Agent " + (i+1) + " (" + a.typePreference + ")</strong>: " +
+                     "Captured: <b>" + a.apples + " " + targetText + "</b> | " +
+                     "Mistakes: <b>" + a.poison + " " + avoidText + "</b></div>";
+      }
+      $("#apples_and_poison").html(statsHtml);
+    }
+
+    function setupSliders() {
+      // Slider 1
+      $("#slider1").slider({
+        min: 0, max: 1, value: w.agents[0].brain.epsilon, step: 0.01,
+        slide: function(e, ui) { w.agents[0].brain.epsilon = ui.value; $("#eps1").html(ui.value.toFixed(2)); }
+      });
+      $("#eps1").html(w.agents[0].brain.epsilon.toFixed(2));
+
+      // Slider 2
+      $("#slider2").slider({
+        min: 0, max: 1, value: w.agents[1].brain.epsilon, step: 0.01,
+        slide: function(e, ui) { w.agents[1].brain.epsilon = ui.value; $("#eps2").html(ui.value.toFixed(2)); }
+      });
+      $("#eps2").html(w.agents[1].brain.epsilon.toFixed(2));
+    }
+
+    // --- CONTROLS ---
+    // Using safer intervals to prevent browser freeze
+    function goveryfast() { clearInterval(current_interval_id); current_interval_id = setInterval(tick, 10); skipdraw = true; }
+    function gonormal() { clearInterval(current_interval_id); current_interval_id = setInterval(tick, 30); skipdraw = false; }
+    function goslow() { clearInterval(current_interval_id); current_interval_id = setInterval(tick, 200); skipdraw = false; }
+
+    function resetAgents() {
+      eval($("#agentspec1").val());
+      w.agents[0].brain = new RL.DQNAgent(w.agents[0], spec);
+      
+      eval($("#agentspec2").val());
+      w.agents[1].brain = new RL.DQNAgent(w.agents[1], spec);
+      
+      smooth_reward_history = [[], []];
+      setupSliders(); // Reset sliders to default spec value
+    }
+
+    // --- IMPORT / EXPORT ---
+    function exportAllAgents() {
+      var exportData = {};
+      for (var i = 0; i < w.agents.length; i++) {
+        exportData["agent_" + i] = {
+            preference: w.agents[i].typePreference,
+            weights: w.agents[i].brain.toJSON() //
+        };
+      }
+      var blob = new Blob([JSON.stringify(exportData, null, 2)], {type: 'application/json'});
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "waterworld_agents.json";
+      a.click();
+    }
+
+    function importAgents() {
+      var file = document.getElementById('weightImporter').files[0];
+      if (!file) return;
+      
+      var reader = new FileReader();
+      reader.onload = function(e) {
+        try {
+          var data = JSON.parse(e.target.result);
+          for(var i=0; i<w.agents.length; i++) {
+            var key = "agent_" + i;
+            if(data[key]) {
+              w.agents[i].brain.fromJSON(data[key].weights); //
+              w.agents[i].brain.epsilon = 0.05; // Set low epsilon for trained agent
+            }
+          }
+          setupSliders();
+          alert("Weights loaded successfully!");
+        } catch(err) { alert("Error loading file: " + err); }
+      };
+      reader.readAsText(file);
+    }
+
+
+  </script>
+ </head>
+ <body onload="start();">
+   <div id="wrap">
+     <h2>ReinforceJS: Dual Agent WaterWorld</h2>
+
+     <div class="row">
+       <div class="col-md-6">
+         <div class="agent-box">
+           <div class="agent-header-red">Agent 1: Red Chaser</div>
+           <textarea id="agentspec1" class="spec-textarea">
+var spec = {}
+spec.update = 'qlearn'; 
+spec.gamma = 0.9;
+spec.epsilon = 0.2;
+spec.alpha = 0.005;
+spec.experience_add_every = 5;
+spec.experience_size = 10000;
+spec.learning_steps_per_iteration = 5;
+spec.tderror_clamp = 1.0;
+spec.num_hidden_units = 100;
+           </textarea>
+           <div style="margin-top:10px;">Exploration (Epsilon): <span id="eps1">0.20</span></div>
+           <div id="slider1"></div>
+         </div>
+       </div>
+
+       <div class="col-md-6">
+         <div class="agent-box">
+           <div class="agent-header-green">Agent 2: Green Chaser</div>
+           <textarea id="agentspec2" class="spec-textarea">
+var spec = {}
+spec.update = 'qlearn'; 
+spec.gamma = 0.9;
+spec.epsilon = 0.2;
+spec.alpha = 0.005;
+spec.experience_add_every = 5;
+spec.experience_size = 10000;
+spec.learning_steps_per_iteration = 5;
+spec.tderror_clamp = 1.0;
+spec.num_hidden_units = 100;
+           </textarea>
+           <div style="margin-top:10px;">Exploration (Epsilon): <span id="eps2">0.20</span></div>
+           <div id="slider2"></div>
+         </div>
+       </div>
+     </div>
+
+     <div class="control-panel">
+       <button class="btn btn-primary" onclick="gonormal()">Normal Speed</button>
+       <button class="btn btn-success" onclick="goveryfast()">Fast Forward</button>
+       <button class="btn btn-default" onclick="goslow()">Slow Motion</button>
+       <button class="btn btn-warning" onclick="resetAgents()">Reinit Brains</button>
+       <div style="display:inline-block; margin-left: 20px; padding-left: 20px; border-left: 1px solid #ccc;">
+         <input type="file" id="weightImporter" accept=".json" style="display:none;" onchange="importAgents()">
+         <button class="btn btn-info" onclick="document.getElementById('weightImporter').click()">📂 Load Weights</button>
+         <button class="btn btn-default" onclick="exportAllAgents()">💾 Save Weights</button>
+       </div>
+     </div>
+
+     <canvas id="canvas" width="700" height="500"></canvas>
+     
+     <div id="apples_and_poison" class="stats-container"></div>
+
+    
+   </div>
+ </body>
+</html>
